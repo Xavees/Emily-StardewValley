@@ -1,0 +1,9 @@
+{
+  "Name": "Emily 2.0 Foundation",
+  "Author": "Xavees",
+  "Version": "2.0.0-alpha.2",
+  "Description": "Isolated development foundation; no game modifications.",
+  "UniqueID": "Xavees.EmilyFoundation",
+  "EntryDll": "Emily.Mod.dll",
+  "MinimumApiVersion": "4.5.2"
+}
