@@ -1,0 +1,47 @@
+name: Emily Foundation
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  foundation:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compilar e verificar a Foundation sem o jogo
+        run: python -B tests/validar_foundation.py --ci
+      - name: Resumir a execução
+        if: always()
+        shell: pwsh
+        run: |
+          $reports = @(Get-ChildItem -Path 'build/FT11-*/report.json' -File)
+          if ($reports.Count -ne 1) { throw 'Relatório ausente ou ambíguo' }
+          $report = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
+          "## Foundation | $($report.status) | $($report.checks) verificações" >> $env:GITHUB_STEP_SUMMARY
+          foreach ($step in $report.steps.PSObject.Properties) {
+            "- $($step.Name) | $($step.Value.status) | $($step.Value.checks)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "Fora da CI | $($report.excluded -join ', ')" >> $env:GITHUB_STEP_SUMMARY
+          if ($report.profile -ne 'ci' -or $report.status -ne 'PASS') { throw 'CI incompleta' }
+      - name: Conservar apenas o relatório
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: foundation-ci
+          path: build/FT11-*/report.json
+          if-no-files-found: error
+          retention-days: 7
