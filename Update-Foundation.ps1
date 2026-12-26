@@ -1,10 +1,29 @@
 [CmdletBinding()]
-param([string]$GamePath='C:Program Files (x86)SteamsteamappscommonStardew Valley')
+param(
+    [Parameter(Mandatory,ParameterSetName='Legacy')][string]$GamePath,
+    [Parameter(Mandatory,ParameterSetName='Rehearsal')][ValidatePattern('^[a-f0-9]{32}$')][string]$RehearsalId
+)
 $ErrorActionPreference = 'Stop'
+$targetVersion = '2.0.0-alpha.2'
+$package = Join-Path $PSScriptRoot 'build\FT04-check'
+if ($PSCmdlet.ParameterSetName -eq 'Rehearsal') {
+    $build = Join-Path $PSScriptRoot 'build'
+    $run = Join-Path $build "FT09-$RehearsalId"
+    $GamePath = Join-Path $run 'game'
+    $package = Join-Path $run 'package'
+    $targetVersion = '2.0.0-alpha.4'
+}
 $game = (Resolve-Path -LiteralPath $GamePath).ProviderPath
 $mods = Join-Path $game 'Mods'
 $dest = Join-Path $mods 'EmilyFoundation'
-$package = Join-Path $PSScriptRoot 'build\FT04-check'
+function Get-EmilyDigest([string]$file) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($file)
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
+        finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
 $data = Join-Path $dest 'foundation-data'
 function Assert-EmilyIdle {
     if (Get-Process -Name StardewModdingAPI,'Stardew Valley',Emily.Cli -ErrorAction SilentlyContinue) {
@@ -23,7 +42,7 @@ function Get-EmilyInventory([string]$root) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked files are not supported.' }
         if (!$item.PSIsContainer) {
             $relative = $item.FullName.Substring($root.Length + 1)
-            $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash
+            $hash = Get-EmilyDigest $item.FullName
             if (!$hash) { throw "Cannot hash $relative" }
             "$relative|$hash"
         }
@@ -32,10 +51,10 @@ function Get-EmilyInventory([string]$root) {
 function Assert-EmilyMatch($expected, $actual) {
     if (!$expected -or !$actual -or (Compare-Object $expected $actual)) { throw 'Inventory or SHA256 mismatch.' }
 }
-function Assert-EmilyPackage([string]$root) {
+function Assert-EmilyPackage([string]$root, [string]$version) {
     $manifest = Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw | ConvertFrom-Json
     if ($manifest.UniqueID -cne 'Xavees.EmilyFoundation' -or $manifest.EntryDll -cne 'Emily.Mod.dll' -or
-        $manifest.Version -cne '2.0.0-alpha.2') { throw 'Unexpected mod or version.' }
+        $manifest.Version -cne $version) { throw 'Unexpected mod or version.' }
     foreach ($name in 'Emily.Mod.dll','Emily.Application.dll','Emily.Domain.dll','Emily.Infrastructure.dll','DSharpPlus.dll','e_sqlite3.dll') {
         if ((Get-Item -LiteralPath (Join-Path $root $name)).Length -le 0) { throw "Missing dependency: $name" }
     }
@@ -46,17 +65,20 @@ function Assert-EmilyPackage([string]$root) {
         if ($line -notmatch '^([a-f0-9]{64})  (V[0-9]{3}_\w+\.sql)$') { throw 'Invalid migration ledger.' }
         $hash = $Matches[1]
         $file = Join-Path $root "migrations\$($Matches[2])"
-        if ((Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw 'Migration drift.' }
+        if ((Get-EmilyDigest $file) -ne $hash) { throw 'Migration drift.' }
     }
 }
-Assert-EmilyIdle
+if ($RehearsalId) {
+    Assert-EmilyDirectory $build
+    Assert-EmilyDirectory $run
+} else { Assert-EmilyIdle }
 foreach ($folder in $game,$mods,$dest,$data,$package) { Assert-EmilyDirectory $folder }
 if (Test-Path -LiteralPath (Join-Path $mods 'YuzuruFoundation')) { throw 'Conflicting legacy Foundation.' }
 $original = @(Get-EmilyInventory $dest)
 $new = @(Get-EmilyInventory $package)
-Assert-EmilyPackage $dest
-Assert-EmilyPackage $package
-if ($new -match '^(foundation-data\\|Stardew.*\.dll\||config\.json\|)' -or
+Assert-EmilyPackage $dest '2.0.0-alpha.2'
+Assert-EmilyPackage $package $targetVersion
+if ($new -match '(^|\\)(config\.json|[^\\]+\.db(?:-wal|-shm|-journal)?)\|' -or $new -match '^(foundation-data\\|Stardew.*\.dll\||config\.json\|)' -or
     (Test-Path -LiteralPath (Join-Path $package 'foundation-data'))) { throw 'Package contains local data or game files.' }
 $db = Join-Path $data 'emily.db'
 if ((Get-Item -LiteralPath $db).Length -le 0 -or !(Test-Path -LiteralPath (Join-Path $data 'config.json'))) {
@@ -78,7 +100,7 @@ Copy-Item -LiteralPath $data -Destination (Join-Path $stage 'foundation-data') -
 Assert-EmilyMatch $expected @(Get-EmilyInventory $stage)
 Assert-EmilyMatch $original @(Get-EmilyInventory $dest)
 $original | Set-Content -LiteralPath (Join-Path $work 'previous.sha256') -Encoding UTF8
-Assert-EmilyIdle
+if (!$RehearsalId) { Assert-EmilyIdle }
 # Both renames remain on the same volume. Keep the complete old folder outside Mods.
 [IO.Directory]::Move($dest,$backup)
 $installed = $false
@@ -87,7 +109,7 @@ try {
     [IO.Directory]::Move($stage,$dest)
     $installed = $true
     Assert-EmilyMatch $expected @(Get-EmilyInventory $dest)
-    Assert-EmilyPackage $dest
+    Assert-EmilyPackage $dest $targetVersion
 } catch {
     if ($installed) { [IO.Directory]::Move($dest,$failed) }
     [IO.Directory]::Move($backup,$dest)
