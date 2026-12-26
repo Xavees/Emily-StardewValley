@@ -16,6 +16,7 @@ namespace Emily.Infrastructure;
 public sealed class DiscordTransport : IDiscordTransport
 {
     private readonly Action<string> log;
+    private readonly FoundationDiagnostics diagnostics;
     private readonly SemaphoreSlim gate = new(1,1);
     private readonly HttpClient http;
     private readonly Func<string,string?> environment;
@@ -36,18 +37,21 @@ public sealed class DiscordTransport : IDiscordTransport
     internal sealed class Session
     {
         private int ready, registered, registering;
-        public bool Ready => Volatile.Read(ref ready) != 0;
-        public bool Registered => Volatile.Read(ref registered) != 0;
+        public CancellationToken Lifetime { get; }
+        public Session(CancellationToken lifetime = default) => Lifetime = lifetime;
+        public bool Ready => !Lifetime.IsCancellationRequested && Volatile.Read(ref ready) != 0;
+        public bool Registered => !Lifetime.IsCancellationRequested && Volatile.Read(ref registered) != 0;
         public void Disconnected() => Volatile.Write(ref ready, 0);
         public bool UseWebhook(string mode) => mode == "webhook" || (mode == "hybrid" && !Ready);
 
         public async Task Connected(Func<Task<bool>> register)
         {
+            if (Lifetime.IsCancellationRequested) return;
             Volatile.Write(ref ready, 1);
             if (Interlocked.CompareExchange(ref registering, 1, 0) != 0) return;
             try
             {
-                if (!Registered && await register()) Volatile.Write(ref registered, 1);
+                if (!Registered && await register() && !Lifetime.IsCancellationRequested) Volatile.Write(ref registered, 1);
             }
             finally { Volatile.Write(ref registering, 0); }
         }
@@ -55,12 +59,17 @@ public sealed class DiscordTransport : IDiscordTransport
     private volatile Session session = new();
     private bool disposed;
 
-    public DiscordTransport(Action<string> log) : this(log, Environment.GetEnvironmentVariable,
+    public DiscordTransport(Action<string> log) : this(new FoundationDiagnostics(log)) { }
+    public DiscordTransport(FoundationDiagnostics diagnostics) : this(diagnostics, Environment.GetEnvironmentVariable,
         new HttpClientHandler { AllowAutoRedirect = false }) { }
 
     internal DiscordTransport(Action<string> log, Func<string,string?> environment, HttpMessageHandler handler)
+        : this(new FoundationDiagnostics(log), environment, handler) { }
+
+    internal DiscordTransport(FoundationDiagnostics diagnostics, Func<string,string?> environment, HttpMessageHandler handler)
     {
-        this.log = log;
+        this.diagnostics = diagnostics;
+        log = diagnostics.Write;
         this.environment = environment;
         http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
     }
@@ -68,9 +77,9 @@ public sealed class DiscordTransport : IDiscordTransport
     internal static bool Authorized(ulong guild, ulong channel, ulong? actualGuild, ulong? actualChannel) =>
         actualGuild == guild && actualChannel == channel;
 
-    public async Task Start(FoundationConfig settings)
+    public async Task Start(FoundationConfig settings, CancellationToken lifetime = default)
     {
-        await gate.WaitAsync();
+        await gate.WaitAsync(lifetime);
         bool starting = false;
         try
         {
@@ -86,7 +95,7 @@ public sealed class DiscordTransport : IDiscordTransport
                 throw new InvalidOperationException("Missing or invalid credentials");
 
             starting = true;
-            var current = session;
+            var current = session = new Session(lifetime);
             config = settings;
             webhook = hook;
             if(settings.CommunicationMode == "webhook") return;
@@ -98,36 +107,38 @@ public sealed class DiscordTransport : IDiscordTransport
             var guild=ulong.Parse(settings.DiscordGuildId!); var channel=ulong.Parse(settings.DiscordChannelId!);
             var c=new DiscordClient(new DiscordConfiguration { Token=token!, LoggerFactory=NullLoggerFactory.Instance, TokenType=TokenType.Bot, Intents=DiscordIntents.Guilds, AutoReconnect=true });
             client=c;
+            bool IsCurrent() => client == c && !lifetime.IsCancellationRequested;
             async Task Connected(bool resumed)
             {
-                if (client != c) return;
+                if (!IsCurrent()) return;
                 log(resumed ? "Gateway resumed" : "Gateway ready");
                 try
                 {
                     await current.Connected(async () =>
                     {
                         var g = await c.GetGuildAsync(guild);
-                        if (client != c || g.Id != guild) return false;
+                        if (!IsCurrent() || g.Id != guild) return false;
                         await g.CreateApplicationCommandAsync(new DiscordApplicationCommand("emily-test","Teste de infraestrutura Emily"));
-                        if (client == c) log("Guild command registered");
+                        if (!IsCurrent()) return false;
+                        log("Guild command registered");
                         return true;
                     });
                 }
-                catch(Exception ex) { log("Registration failed: "+ex.GetType().Name); }
+                catch(Exception ex) { log("Registration failed: "+diagnostics.Record(FoundationOperation.Registration, ex)); }
             }
             c.Ready += (_,_) => Connected(false);
             c.Resumed += (_,_) => Connected(true);
             c.SocketOpened += (_,_) => {
-                if (client == c) log("Gateway socket opened");
+                if (IsCurrent()) log("Gateway socket opened");
                 return Task.CompletedTask;
             };
             c.SocketErrored += (_,_) => {
-                if (client == c) log("Gateway socket error");
+                if (IsCurrent()) log("Gateway socket error");
                 return Task.CompletedTask;
             };
             c.SocketClosed += (_,_) => {
                 current.Disconnected();
-                if (client == c) log("Gateway disconnected");
+                if (IsCurrent()) log("Gateway disconnected");
                 return Task.CompletedTask;
             };
             bool CheckScope(DiscordInteraction interaction)
@@ -139,26 +150,33 @@ public sealed class DiscordTransport : IDiscordTransport
                 return allowed;
             }
             c.InteractionCreated += async (_,e) => {
-                if(client != c || e.Interaction.Type!=InteractionType.ApplicationCommand || e.Interaction.Data.Name!="emily-test") return;
-                try { var b=new DiscordInteractionResponseBuilder().AsEphemeral();
+                if(!IsCurrent() || e.Interaction.Type!=InteractionType.ApplicationCommand) return;
+                try {
+                    var name = e.Interaction.Data.Name;
+                    if (name != "emily-test") return;
+                    var b=new DiscordInteractionResponseBuilder().AsEphemeral();
                     var allowed = CheckScope(e.Interaction);
                     if(!allowed) b.WithContent("Canal nao autorizado");
                     else b.WithContent("Emily Gateway OK").AddComponents(new DiscordButtonComponent(ButtonStyle.Primary,"emily-test-button","Testar"));
                     await e.Interaction.CreateResponseAsync(InteractionResponseType.ChannelMessageWithSource,b);
-                    if (allowed) log("Slash acknowledged");
-                } catch(Exception ex) { log("Slash failed: "+ex.GetType().Name); }
+                    if (allowed && IsCurrent()) log("Slash acknowledged");
+                } catch(Exception ex) { log("Slash failed: "+diagnostics.Record(FoundationOperation.Slash, ex)); }
             };
             c.ComponentInteractionCreated += async (_,e) => {
-                if(client != c || e.Id!="emily-test-button") return;
+                if(!IsCurrent()) return;
                 try {
+                    if (e.Id != "emily-test-button") return;
                     var allowed = CheckScope(e.Interaction);
                     await e.Interaction.CreateResponseAsync(InteractionResponseType.ChannelMessageWithSource,
                         new DiscordInteractionResponseBuilder().AsEphemeral().WithContent(allowed ? "Emily botao OK" : "Canal nao autorizado"));
-                    if (allowed) log("Button acknowledged");
+                    if (allowed && IsCurrent()) log("Button acknowledged");
                 }
-                catch(Exception ex) { log("Button failed: "+ex.GetType().Name); }
+                catch(Exception ex) { log("Button failed: "+diagnostics.Record(FoundationOperation.Button, ex)); }
             };
+            // This SDK overload has no cancellation token. Keep the lease until cleanup.
+            lifetime.ThrowIfCancellationRequested();
             await c.ConnectAsync();
+            lifetime.ThrowIfCancellationRequested();
         }
         catch { if(starting) await StopCore(); throw; }
         finally { gate.Release(); }
@@ -168,9 +186,10 @@ public sealed class DiscordTransport : IDiscordTransport
         await gate.WaitAsync();
         try {
             if(config==null) throw new InvalidOperationException("Not started");
+            session.Lifetime.ThrowIfCancellationRequested();
             if(session.UseWebhook(config.CommunicationMode)) {
                 // Choose transport before sending. Never retry an uncertain bot delivery via webhook.
-                await SendWebhook(config, webhook!);
+                await SendWebhook(config, webhook!, session.Lifetime);
             } else {
                 if(client==null || !session.Ready) throw new InvalidOperationException("Gateway not ready");
                 var stage = "CHANNEL_LOOKUP";
@@ -190,6 +209,7 @@ public sealed class DiscordTransport : IDiscordTransport
                         log($"CHANNEL_ACCESS view={permissions.HasFlag(Permissions.AccessChannels)} send={permissions.HasFlag(Permissions.SendMessages)}");
                     }
                     stage = "MESSAGE_SEND";
+                    session.Lifetime.ThrowIfCancellationRequested();
                     await target.SendMessageAsync("Emily: teste de infraestrutura Bot");
                     log("Bot test delivered");
                 }
@@ -211,7 +231,7 @@ public sealed class DiscordTransport : IDiscordTransport
                 throw new InvalidOperationException("A connected hybrid session is required");
             var previous = client;
             client = null;
-            session = new Session();
+            session = new Session(session.Lifetime);
             try { await previous.DisconnectAsync(); }
             finally { previous.Dispose(); }
         }
@@ -222,7 +242,7 @@ public sealed class DiscordTransport : IDiscordTransport
     {
         var c=client; client=null; session=new Session(); config=null; webhook=null;
         try { if(c!=null) await c.DisconnectAsync(); }
-        catch(Exception ex) { log("Disconnect: "+ex.GetType().Name); }
+        catch(Exception ex) { log("Disconnect: "+diagnostics.Record(FoundationOperation.Disconnect, ex)); }
         finally
         {
             try { c?.Dispose(); }
@@ -243,12 +263,12 @@ public sealed class DiscordTransport : IDiscordTransport
         finally { gate.Release(); }
     }
 
-    private async Task SendWebhook(FoundationConfig settings, string url)
+    private async Task SendWebhook(FoundationConfig settings, string url, CancellationToken lifetime)
     {
         if (DateTimeOffset.UtcNow < retryAt) throw new InvalidOperationException("Webhook rate limited");
         if (settings.DiscordGuildId != null || settings.DiscordChannelId != null)
         {
-            using var metadata = await http.GetAsync(url);
+            using var metadata = await http.GetAsync(url, lifetime);
             await VerifyResponse(metadata);
             var data = await metadata.Content.ReadFromJsonAsync<JsonElement>();
             if (!Matches(data, "guild_id", settings.DiscordGuildId) ||
@@ -258,9 +278,10 @@ public sealed class DiscordTransport : IDiscordTransport
                 throw new InvalidOperationException("Webhook destination not authorized");
             }
         }
+        lifetime.ThrowIfCancellationRequested();
         using var response = await http.PostAsJsonAsync(url+"?wait=true", new {
             content="Emily: teste de infraestrutura Webhook", allowed_mentions=new { parse=Array.Empty<string>() }
-        });
+        }, lifetime);
         await VerifyResponse(response);
         var message = await response.Content.ReadFromJsonAsync<JsonElement>();
         if (!message.TryGetProperty("id", out var id) || !ulong.TryParse(id.GetString(), out var number) ||

@@ -1,47 +1,65 @@
 namespace Emily.Application;
 
 // Only the caller inspects the game's state. Network work runs outside the game loop.
-public sealed class DiscordHost : IAsyncDisposable
+public sealed class DiscordHost : IFarmModule
 {
     private readonly IDiscordTransport transport;
-    private readonly Action<string> report;
+    private readonly FoundationDiagnostics diagnostics;
     private readonly object sync = new();
     private Task operation = Task.CompletedTask;
     private bool stopping, disposed;
+    private CancellationToken farmLifetime;
 
     public DiscordHost(IDiscordTransport transport, Action<string> report)
+        : this(transport, new FoundationDiagnostics(report)) { }
+
+    public DiscordHost(IDiscordTransport transport, FoundationDiagnostics diagnostics)
     {
         this.transport = transport;
-        this.report = report;
+        this.diagnostics = diagnostics;
     }
 
     public string Status => transport.Status;
 
+    // The Gateway remains opt-in through the host's explicit start command.
+    Task IFarmModule.OpenAsync(CancellationToken lifetime)
+    {
+        lock (sync) farmLifetime = lifetime;
+        return Task.CompletedTask;
+    }
+    Task IFarmModule.CloseAsync() => Stop();
+
     public bool Start(bool hostReady, FoundationConfig settings) =>
-        hostReady && Schedule(() => transport.Start(settings));
+        hostReady && Schedule(FoundationOperation.DiscordStart, async token =>
+        {
+            await transport.Start(settings, token).ConfigureAwait(false);
+        });
 
-    public bool Test(bool hostReady) => hostReady && Schedule(transport.Test);
+    public bool Test(bool hostReady) => hostReady && Schedule(FoundationOperation.DiscordTest, _ => transport.Test());
 
-    private bool Schedule(Func<Task> action)
+    private bool Schedule(FoundationOperation stage, Func<CancellationToken, Task> action)
     {
         lock (sync)
         {
             // Do not queue sends behind a pending start or another test.
-            if (disposed || !operation.IsCompleted) return false;
+            var lifetime = farmLifetime;
+            if (disposed || lifetime.IsCancellationRequested || !operation.IsCompleted) return false;
             stopping = false;
-            operation = Task.Run(() => Run(action));
+            operation = Task.Run(() => Run(stage, () => action(lifetime), lifetime));
             return true;
         }
     }
 
-    private async Task Run(Func<Task> action)
+    private async Task Run(FoundationOperation stage, Func<Task> action, CancellationToken lifetime = default)
     {
         try
         {
+            lifetime.ThrowIfCancellationRequested();
             await action().ConfigureAwait(false);
-            report(transport.Status);
+            if (!lifetime.IsCancellationRequested) diagnostics.Write(transport.Status);
         }
-        catch (Exception ex) { report("Discord error | " + ex.GetType().Name); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { diagnostics.Write("Discord operation cancelled with farm"); }
+        catch (Exception ex) { diagnostics.Write("Discord error | " + diagnostics.Record(stage, ex)); }
     }
 
     public Task Stop()
@@ -54,7 +72,7 @@ public sealed class DiscordHost : IAsyncDisposable
             return operation = Task.Run(async () =>
             {
                 await previous.ConfigureAwait(false);
-                await Run(transport.Stop).ConfigureAwait(false);
+                await Run(FoundationOperation.DiscordStop, transport.Stop).ConfigureAwait(false);
             });
         }
     }
@@ -70,7 +88,7 @@ public sealed class DiscordHost : IAsyncDisposable
                 operation = Task.Run(async () =>
                 {
                     await previous.ConfigureAwait(false);
-                    await Run(() => transport.DisposeAsync().AsTask()).ConfigureAwait(false);
+                    await Run(FoundationOperation.DiscordDispose, () => transport.DisposeAsync().AsTask()).ConfigureAwait(false);
                 });
             }
             return new ValueTask(operation);
