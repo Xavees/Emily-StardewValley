@@ -6,7 +6,13 @@ Emily é uma assistente para quem joga Stardew Valley sozinho ou em grupo. Ela r
 
 [Como usar](docs/GUIA.md) · [Versões e compatibilidade](CHANGELOG.md) · [Desenvolvimento](docs/DESENVOLVIMENTO.md)
 
-> **Versão deste repositório — Foundation Alpha 2.** A integração com o Discord está em validação. O guia descreve a experiência da versão completa. Consulte o [histórico](CHANGELOG.md) para saber o que já funciona nesta build.
+## Estado do projeto
+
+A [Foundation RC1](docs/FT09.md) encerrou a auditoria com ressalvas. O pacote avaliado mantém o manifesto experimental `2.0.0-alpha.4`. A [documentação técnica e os diagramas](docs/FT10.md) estão consolidados localmente. A [automação da FT11](docs/FT11.md) passou nos dois perfis locais. A execução no GitHub permanece pendente.
+
+**Disponível na base de desenvolvimento** — Inicialização do SQLite, configuração, diagnóstico, ciclo de vida da fazenda e integração de teste com o Discord. O Gateway retomou a sessão após uma queda real e voltou a responder ao comando e ao botão.
+
+**Experiência planejada** — O exemplo abaixo ilustra a Emily completa. Consulte o [roteiro dos 21 módulos](docs/ROADMAP.md) para acompanhar a ordem de implementação.
 
 ## Um dia com a Emily
 
@@ -32,4 +38,4 @@ Escolha **Gateway** para interações, **webhook** para avisos simples ou **híb
 
 Desenvolvido por **Xavees**. A primeira geração, Yuzuru Yamai, tem origem no *Stardew Discord Notifier* de **TamKungZ_**. Stardew Valley é de ConcernedApe. Este é um projeto independente.
 
-Repositório privado de desenvolvimento. A distribuição de código e arte de terceiros depende de revisão das permissões aplicáveis.
+Repositório de desenvolvimento da Foundation. A distribuição de código e arte de terceiros depende de revisão das permissões aplicáveis.

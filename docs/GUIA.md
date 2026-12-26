@@ -1,6 +1,6 @@
 # Guia da Emily para anfitriões e convidados
 
-> Este guia apresenta a versão completa em linguagem de uso. A [matriz da Alpha 2](../CHANGELOG.md) identifica as funções disponíveis hoje.
+> A configuração abaixo serve ao anfitrião que já possui o pacote compilado. Consulte a [validação da Foundation](FT09.md) e o [roteiro dos recursos planejados](ROADMAP.md). O teste com convidado sem a Emily continua pendente.
 
 ## Antes da primeira partida
 
@@ -43,11 +43,11 @@ Na primeira execução, a Emily cria `Mods/EmilyFoundation/foundation-data/confi
 
 O token e a URL do webhook ficam nas variáveis de ambiente `EMILY_DISCORD_TOKEN` e `EMILY_DISCORD_WEBHOOK` do processo que inicia o jogo. Use somente as necessárias. Não cole segredos no JSON, no console do SMAPI, em capturas de tela ou em issues. Inicie apenas uma sessão por token.
 
-## Conferir a conexão na Alpha 2
+## Conferir a conexão na Foundation
 
 No console do SMAPI, execute `emily_status`, `emily_config` e `emily_discord status`. No menu inicial, o transporte fica parado. Com uma fazenda ativa e como anfitrião, use `emily_discord start`. Confira o estado antes de enviar.
 
-O comando `emily_discord test` envia uma mensagem real. No Gateway, use `/emily-test` no canal autorizado e clique em **Testar**. Digite `emily_discord stop` para encerrar. A validação completa dentro da fazenda ainda está pendente.
+O comando `emily_discord test` envia uma mensagem real. No Gateway, use `/emily-test` no canal autorizado e clique em **Testar**. Digite `emily_discord stop` para encerrar. Para consultar as falhas locais na Alpha 4, execute `emily_diagnostics`. O resultado `failures=0` indica ausência de falhas registradas pelo diagnóstico. Para confirmar a conexão, confira também a resposta do comando e do botão.
 
 | Sintoma | O que verificar |
 | --- | --- |
@@ -55,6 +55,10 @@ O comando `emily_discord test` envia uma mensagem real. No Gateway, use `/emily-
 | Canal não autorizado | Compare os IDs configurados com o servidor e o canal em que o comando foi usado. |
 | O aplicativo não responde | Confira se o jogo ou a CLI ainda está rodando e se o Gateway está conectado. |
 | O webhook falhou sem confirmação | Confira o canal antes de repetir o teste para evitar duplicação. |
+
+## Encerrar a sessão
+
+Ao voltar ao título, espere o registro de transporte parado e a mensagem `Farm session closed` antes de fechar o jogo. Fechar pelo Alt+F4 pode acionar o descarte diretamente. Essa diferença importa ao conferir os registros de uma reconexão.
 
 ## Atualizações
 
