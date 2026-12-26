@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup>
   <ItemGroup><ProjectReference Include="../Emily.Infrastructure/Emily.Infrastructure.csproj"/><Content Include="../../database/migrations/*.sql" Link="migrations/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Emily.SmokeTests"/></ItemGroup>
 </Project>

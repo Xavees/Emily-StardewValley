@@ -2,6 +2,11 @@ using Microsoft.Data.Sqlite;
 using Emily.Infrastructure;
 using Emily.Domain;
 using Emily.Application;
+if (args.Length == 3 && args[0] == "--ft07-worker")
+{
+    StorageProcessChecks.Worker(Guid.ParseExact(args[1], "N"), args[2]);
+    return;
+}
 var root=Path.Combine(Path.GetTempPath(),"emily-smoke-"+Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
 var scripts=Path.Combine(AppContext.BaseDirectory,"migrations");
 var path=Path.Combine(root,"test.db");
@@ -32,5 +37,10 @@ try {
     DiscordChecks.Run(configPath, Check);
     await TransportChecks.Run(Check);
     await HostChecks.Run(Check);
+    await FarmChecks.Run(Check);
+    await DiagnosticChecks.Run(root, scripts, Check);
+    await StorageChecks.Run(root, scripts, Check);
+    await StorageProcessChecks.Run(root, Check);
+    await FoundationIntegrationChecks.Run(root, scripts, Check);
     Console.WriteLine("FOUNDATION SMOKE PASS");
 } finally { Directory.Delete(root,true); }

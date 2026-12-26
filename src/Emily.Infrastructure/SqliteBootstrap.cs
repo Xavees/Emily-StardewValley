@@ -7,10 +7,18 @@ namespace Emily.Infrastructure;
 public sealed class SqliteBootstrap : IDatabaseBootstrap
 {
     private readonly string path, scripts;
+    private volatile bool initialized;
+
+    internal SqliteConnection OpenExisting()
+    {
+        if (!initialized) throw new InvalidOperationException("Database startup required");
+        return Open(path, SqliteOpenMode.ReadWrite);
+    }
     public SqliteBootstrap(string path, string scripts) { this.path = Path.GetFullPath(path); this.scripts = scripts; }
     private sealed record Migration(int Version, string Name, string Sql, string Hash);
     public DatabaseStatus Initialize()
     {
+        initialized = false;
         SQLitePCL.Batteries_V2.Init();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var gate = new FileStream(path + ".migration.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
@@ -48,9 +56,27 @@ public sealed class SqliteBootstrap : IDatabaseBootstrap
             cmd.Parameters.AddWithValue("$v",m.Version); cmd.Parameters.AddWithValue("$n",m.Name); cmd.Parameters.AddWithValue("$h",m.Hash);
             cmd.Parameters.AddWithValue("$a",DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ",CultureInfo.InvariantCulture)); cmd.Parameters.AddWithValue("$ms",sw.ElapsedMilliseconds); cmd.ExecuteNonQuery();
         }
-        Integrity(c,tx); tx.Commit(); return new DatabaseStatus(migrations.Length,Scalar(c,"SELECT sqlite_version()"));
+        Integrity(c,tx);
+        tx.Commit();
+        var status = new DatabaseStatus(migrations.Length,Scalar(c,"SELECT sqlite_version()"));
+        initialized = true;
+        return status;
     }
-    private static SqliteConnection Open(string path) { var c=new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=path,Pooling=false,DefaultTimeout=5 }.ToString()); try { c.Open(); Exec(c,"PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;"); return c; } catch { c.Dispose(); throw; } }
+    private static SqliteConnection Open(string path, SqliteOpenMode mode = SqliteOpenMode.ReadWriteCreate)
+    {
+        var c = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = path, Mode = mode, Pooling = false, DefaultTimeout = 5
+        }.ToString());
+        try
+        {
+            c.Open();
+            Exec(c, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;");
+            if (mode == SqliteOpenMode.ReadWrite && Scalar(c,"PRAGMA journal_mode") != "wal")
+                throw new InvalidOperationException("WAL unavailable");
+            return c;
+        }
+        catch { c.Dispose(); throw; }
+    }
     private static void Exec(SqliteConnection c,string sql,SqliteTransaction? t=null) { using var cmd=c.CreateCommand(); cmd.Transaction=t; cmd.CommandText=sql; cmd.ExecuteNonQuery(); }
     private static string Scalar(SqliteConnection c,string sql,SqliteTransaction? t=null) { using var cmd=c.CreateCommand(); cmd.Transaction=t; cmd.CommandText=sql; return Convert.ToString(cmd.ExecuteScalar(),CultureInfo.InvariantCulture) ?? ""; }
     private static void Integrity(SqliteConnection c,SqliteTransaction? t) { if(Scalar(c,"PRAGMA integrity_check",t)!="ok" || Scalar(c,"PRAGMA foreign_key_check",t)!="") throw new InvalidOperationException("Database integrity failure"); }
